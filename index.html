@@ -332,8 +332,10 @@ function ordreOf(g){const n=notes[g.numero];return n&&n.ordre!=null?n.ordre:(DEF
 function sortedGroups(){return groups.slice().sort((a,b)=>ordreOf(a)-ordreOf(b)||a.numero-b.numero)}
 function noteData(g){
   const n=notes[g.numero]||{},col=n.collective??null,ind=g.membres.map((_,i)=>(n.individuelles||[])[i]??null);
-  const moy=ind.map(x=>col!=null&&x!=null?(col+x)/2:null),ok=moy.filter(x=>x!=null);
-  return {ordre:ordreOf(g),collective:col,individuelles:ind,moyennes:moy,moyGroupe:ok.length?ok.reduce((s,x)=>s+x,0)/ok.length:null};
+  const avg=a=>{const v=a.filter(x=>x!=null);return v.length?v.reduce((s,x)=>s+x,0)/v.length:null};
+  const moy=ind.map(x=>col!=null&&x!=null?(col+x)/2:null);
+  /* par membre : moyenne individuelle (sa note), moyenne collective (note du groupe), moyenne totale = (indiv + collective) ÷ 2 */
+  return {ordre:ordreOf(g),collective:col,individuelles:ind,moyennes:moy,moyInd:avg(ind),moyGroupe:avg(moy)};
 }
 
 function renderAdmin(){
@@ -369,7 +371,7 @@ function renderNotes(){
   }
   const list=sortedGroups();
   m.innerHTML=`<div id="notesheet" style="display:grid;gap:16px">
-   <div class="bar"><h2 style="font-size:28px">Feuille de notes</h2><span class="muted" style="font-size:14px">Notes sur 20 · enregistrement automatique · moyenne = (collective + individuelle) ÷ 2</span></div>
+   <div class="bar"><h2 style="font-size:28px">Feuille de notes</h2><span class="muted" style="font-size:14px">Notes sur 20 · enregistrement automatique · moyenne totale = (moy. indiv + moy. collective) ÷ 2</span></div>
    ${list.map(g=>{const d=noteData(g),ch=g.choix!==null?g.startups[g.choix]:null;return `
    <section class="ncard" data-n="${g.numero}">
      <div class="nhead">
@@ -378,9 +380,9 @@ function renderNotes(){
        <label class="nfield">Passage n°<input type="text" inputmode="numeric" data-k="ordre" value="${esc(d.ordre>=100?"":d.ordre)}" maxlength="3"></label>
        <label class="nfield">Note collective<input type="text" inputmode="decimal" data-k="col" value="${fmt(d.collective)}" maxlength="5" placeholder="/20"></label>
      </div>
-     <table class="ntab"><thead><tr><th>Membre</th><th>Note individuelle</th><th>Moyenne</th></tr></thead><tbody>
-     ${g.membres.map((x,i)=>`<tr><td>${esc(x)}</td><td><input type="text" inputmode="decimal" data-k="ind" data-i="${i}" value="${fmt(d.individuelles[i])}" maxlength="5" placeholder="/20" aria-label="Note individuelle de ${esc(x)}"></td><td class="moy" data-m="${i}">${fmt(d.moyennes[i])||"—"}</td></tr>`).join("")}
-     <tr class="tot"><td colspan="2">Moyenne du groupe</td><td class="moy" data-mg>${fmt(d.moyGroupe)||"—"}</td></tr></tbody></table>
+     <table class="ntab"><thead><tr><th>Membre</th><th>Moy. indiv</th><th>Moy. collective</th><th>Moy. totale</th></tr></thead><tbody>
+     ${g.membres.map((x,i)=>`<tr><td>${esc(x)}</td><td><input type="text" inputmode="decimal" data-k="ind" data-i="${i}" value="${fmt(d.individuelles[i])}" maxlength="5" placeholder="/20" aria-label="Note individuelle de ${esc(x)}"></td><td class="col" data-c="${i}">${fmt(d.collective)||"—"}</td><td class="moy" data-m="${i}">${fmt(d.moyennes[i])||"—"}</td></tr>`).join("")}
+     <tr class="tot"><td>Groupe</td><td class="moy" data-gi>${fmt(d.moyInd)||"—"}</td><td class="moy" data-gc>${fmt(d.collective)||"—"}</td><td class="moy" data-mg>${fmt(d.moyGroupe)||"—"}</td></tr></tbody></table>
      <p class="hint nst" role="status">${esc(saveState[g.numero]||"")}</p>
    </section>`}).join("")}</div>`;
   m.querySelectorAll(".ncard").forEach(card=>{
@@ -404,7 +406,9 @@ function readCard(card,num){
   const prev=notes[num]&&notes[num].ordre!=null?notes[num].ordre:(DEF_ORDRE[num]??null);
   notes[num]={ordre:ob?prev:(o==null?null:Math.round(o)),collective:col,individuelles:ind};
   const d=noteData(g);
-  d.moyennes.forEach((x,i)=>{card.querySelector(`[data-m="${i}"]`).textContent=fmt(x)||"—"});
+  d.moyennes.forEach((x,i)=>{card.querySelector(`[data-m="${i}"]`).textContent=fmt(x)||"—";card.querySelector(`[data-c="${i}"]`).textContent=fmt(d.collective)||"—"});
+  card.querySelector("[data-gi]").textContent=fmt(d.moyInd)||"—";
+  card.querySelector("[data-gc]").textContent=fmt(d.collective)||"—";
   card.querySelector("[data-mg]").textContent=fmt(d.moyGroupe)||"—";
   if(bad||ob){setSaveState(num,ob?"Le numéro de passage doit être un nombre (ex. 4).":"Une note doit être entre 0 et 20 (ex. 14,5).");return false}
   return true;
@@ -446,9 +450,9 @@ async function buildPdf(rows){
   const date=new Date().toLocaleDateString("fr-FR",{day:"numeric",month:"long",year:"numeric"});
   doc.setFont("helvetica","bold");doc.setFontSize(19);doc.setTextColor(...INK);doc.text("Exposés de culture d'entreprise : notes des groupes",M,y+7);y+=12;
   doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...MUT);
-  doc.text(doc.splitTextToSize(`${rows.length} groupes, classés par ordre de passage · notes sur 20 · moyenne d'un membre = (note collective + note individuelle) / 2 · ${date}`,TW),M,y+3);y+=12;
+  doc.text(doc.splitTextToSize(`${rows.length} groupes, classés par ordre de passage · notes sur 20 · moyenne totale = (moyenne individuelle + moyenne collective) / 2 · ${date}`,TW),M,y+3);y+=12;
   /* tableau récapitulatif */
-  const cols=[[M,"Passage"],[M+20,"Groupe"],[M+42,"Startup présentée"],[M+112,"Note collective"],[M+146,"Moyenne du groupe"]];
+  const cols=[[M,"Passage"],[M+18,"Groupe"],[M+38,"Startup présentée"],[M+98,"Moy. indiv"],[M+124,"Moy. collective"],[M+156,"Moy. totale"]];
   const head=()=>{doc.setFillColor(...INK);doc.rect(M,y,TW,7,"F");doc.setFont("helvetica","bold");doc.setFontSize(9);doc.setTextColor(255,255,255);
     cols.forEach(([x,t])=>doc.text(t,x+2,y+4.8));y+=7};
   head();
@@ -457,8 +461,8 @@ async function buildPdf(rows){
     if(k%2){doc.setFillColor(245,247,243);doc.rect(M,y,TW,7,"F")}
     doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...INK);
     doc.text(passage(d),cols[0][0]+2,y+4.8);doc.text(`Groupe ${g.numero}`,cols[1][0]+2,y+4.8);
-    doc.text(doc.splitTextToSize(ch?ch.nom:"Pas encore choisie",66)[0],cols[2][0]+2,y+4.8);
-    doc.text(fmt(d.collective)||"-",cols[3][0]+2,y+4.8);doc.setFont("helvetica","bold");doc.text(fmt(d.moyGroupe)||"-",cols[4][0]+2,y+4.8);
+    doc.text(doc.splitTextToSize(ch?ch.nom:"Pas encore choisie",56)[0],cols[2][0]+2,y+4.8);
+    doc.text(fmt(d.moyInd)||"-",cols[3][0]+2,y+4.8);doc.text(fmt(d.collective)||"-",cols[4][0]+2,y+4.8);doc.setFont("helvetica","bold");doc.text(fmt(d.moyGroupe)||"-",cols[5][0]+2,y+4.8);
     y+=7});
   doc.setDrawColor(...LINE);doc.line(M,y,W-M,y);
   /* une fiche par groupe */
@@ -468,7 +472,7 @@ async function buildPdf(rows){
     need(blockH);
     doc.setFillColor(...ACC);doc.rect(M,y,TW,10,"F");doc.setFont("helvetica","bold");doc.setFontSize(13);doc.setTextColor(255,255,255);
     doc.text(`Passage n° ${passage(d)}  ·  Groupe ${g.numero}`,M+3,y+6.8);
-    doc.setFontSize(10);doc.text(`Moyenne du groupe : ${fmt(d.moyGroupe)||"-"} / 20`,W-M-3,y+6.8,{align:"right"});y+=13;
+    doc.setFontSize(10);doc.text(`Moyenne totale du groupe : ${fmt(d.moyGroupe)||"-"} / 20`,W-M-3,y+6.8,{align:"right"});y+=13;
     let pw=0;
     if(ch&&okImg(ch.photo)){const sz=await imgSize(ch.photo);if(sz){let h=photoH,w=h*sz[0]/sz[1];if(w>55){w=55;h=w*sz[1]/sz[0]}
       try{doc.addImage(ch.photo,"JPEG",M,y,w,h);pw=w+6}catch(e){}}}
@@ -476,20 +480,20 @@ async function buildPdf(rows){
     doc.setFont("helvetica","bold");doc.setFontSize(15);doc.setTextColor(...INK);doc.text(doc.splitTextToSize(ch?ch.nom:"Startup pas encore choisie",tw)[0],tx,y+6);
     doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...MUT);
     if(ch)doc.text(doc.splitTextToSize([ch.pays,ch.secteur].filter(Boolean).join(" · ")||" ",tw)[0],tx,y+11.5);
-    doc.setTextColor(...INK);doc.setFontSize(10.5);doc.text("Note collective :",tx,y+20);doc.setFont("helvetica","bold");doc.text(`${fmt(d.collective)||"-"} / 20`,tx+30,y+20);
+    doc.setTextColor(...INK);doc.setFontSize(10.5);doc.text("Moyenne collective :",tx,y+20);doc.setFont("helvetica","bold");doc.text(`${fmt(d.collective)||"-"} / 20`,tx+37,y+20);
     doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...MUT);doc.text(doc.splitTextToSize(`Chef de groupe : ${g.membres[0]||"-"} · ${g.membres.length} membres`,tw)[0],tx,y+26);
     y+=photoH+3;
-    const c=[[M,"N°"],[M+10,"Membre"],[M+100,"Note collective"],[M+130,"Note individuelle"],[M+162,"Moyenne"]];
+    const c=[[M,"N°"],[M+10,"Membre"],[M+100,"Moy. indiv"],[M+128,"Moy. collective"],[M+160,"Moy. totale"]];
     doc.setFillColor(...INK);doc.rect(M,y,TW,rowH,"F");doc.setFont("helvetica","bold");doc.setFontSize(9);doc.setTextColor(255,255,255);
     c.forEach(([x,t])=>doc.text(t,x+2,y+4.4));y+=rowH;
     g.membres.forEach((nm,i)=>{
       if(i%2){doc.setFillColor(245,247,243);doc.rect(M,y,TW,rowH,"F")}
       doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...INK);
       doc.text(String(i+1),c[0][0]+2,y+4.4);doc.text(doc.splitTextToSize(nm+(i===0?" (chef)":""),86)[0],c[1][0]+2,y+4.4);
-      doc.text(fmt(d.collective)||"-",c[2][0]+2,y+4.4);doc.text(fmt(d.individuelles[i])||"-",c[3][0]+2,y+4.4);
+      doc.text(fmt(d.individuelles[i])||"-",c[2][0]+2,y+4.4);doc.text(fmt(d.collective)||"-",c[3][0]+2,y+4.4);
       doc.setFont("helvetica","bold");doc.text(fmt(d.moyennes[i])||"-",c[4][0]+2,y+4.4);y+=rowH});
     doc.setFillColor(231,236,230);doc.rect(M,y,TW,rowH,"F");doc.setFont("helvetica","bold");doc.setFontSize(9.5);doc.setTextColor(...INK);
-    doc.text("Moyenne du groupe",c[1][0]+2,y+4.4);doc.text(fmt(d.moyGroupe)||"-",c[4][0]+2,y+4.4);y+=rowH+9;
+    doc.text("Groupe",c[1][0]+2,y+4.4);doc.text(fmt(d.moyInd)||"-",c[2][0]+2,y+4.4);doc.text(fmt(d.collective)||"-",c[3][0]+2,y+4.4);doc.text(fmt(d.moyGroupe)||"-",c[4][0]+2,y+4.4);y+=rowH+9;
   }
   const n=doc.getNumberOfPages();
   for(let p=1;p<=n;p++){doc.setPage(p);doc.setFont("helvetica","normal");doc.setFontSize(8);doc.setTextColor(...MUT);doc.text(`Page ${p} / ${n}`,W-M,292,{align:"right"});doc.text("Exposés de culture d'entreprise : notes des groupes",M,292)}
@@ -503,18 +507,18 @@ async function buildXlsx(rows){
       margins:{left:.4,right:.4,top:.5,bottom:.5,header:.3,footer:.3},printTitlesRow:`${HEAD}:${HEAD}`},
     headerFooter:{oddFooter:"&L&8Exposés de culture d'entreprise : notes des groupes&R&8Page &P / &N"}});
   const COLS=[["Passage",10],["Groupe",11],["Startup présentée",24],["Photo",28],["Membre",40],
-    ["Note collective\n/20",15],["Note individuelle\n/20",16],["Moyenne\n/20",13],["Moyenne du groupe\n/20",17]];
+    ["Moy. indiv\n/20",15],["Moy. collective\n/20",16],["Moy. totale\n/20",15]];
   COLS.forEach(([,w],i)=>ws.getColumn(i+1).width=w);
   const INK="FF13212E",ACC="FF0E7C6B",SOFT="FFE8F3F0",ZEBRA="FFF6F8F5",LINE="FFC9D2CC";
   const thin={style:"thin",color:{argb:LINE}},border={top:thin,left:thin,bottom:thin,right:thin};
   const fill=c=>({type:"pattern",pattern:"solid",fgColor:{argb:c}});
   /* titre */
-  ws.mergeCells(1,1,1,9);ws.getRow(1).height=34;
+  ws.mergeCells(1,1,1,8);ws.getRow(1).height=34;
   Object.assign(ws.getCell(1,1),{value:"Exposés de culture d'entreprise : notes des groupes"});
   ws.getCell(1,1).font={bold:true,size:18,color:{argb:INK}};ws.getCell(1,1).alignment={vertical:"middle",indent:1};
-  ws.mergeCells(2,1,2,9);ws.getRow(2).height=22;
+  ws.mergeCells(2,1,2,8);ws.getRow(2).height=22;
   const date=new Date().toLocaleDateString("fr-FR",{day:"numeric",month:"long",year:"numeric"});
-  ws.getCell(2,1).value=`${rows.length} groupes, classés par ordre de passage  ·  notes sur 20  ·  moyenne d'un membre = (note collective + note individuelle) ÷ 2  ·  ${date}`;
+  ws.getCell(2,1).value=`${rows.length} groupes, classés par ordre de passage  ·  notes sur 20  ·  moyenne totale = (moyenne individuelle + moyenne collective) ÷ 2  ·  ${date}`;
   ws.getCell(2,1).font={size:10,color:{argb:"FF5B6873"}};ws.getCell(2,1).alignment={vertical:"middle",indent:1};
   ws.getRow(3).height=10;
   /* titres de colonnes */
@@ -527,47 +531,50 @@ async function buildXlsx(rows){
   const PAGE_H=640;let used=34+22+10+48;
   let r=HEAD+1;
   for(const [k,{g,ch,d}] of rows.entries()){
-    const n=Math.max(g.membres.length,1);
-    const rowH=Math.max(MEMBER_H,Math.ceil(PHOTO_MIN_H/n)),gH=rowH*n;
+    const n=Math.max(g.membres.length,1),nr=n+1; // les membres + la ligne « Groupe »
+    const rowH=Math.max(MEMBER_H,Math.ceil(PHOTO_MIN_H/nr)),gH=rowH*nr;
     if(k>0){
       if(used+12+gH>PAGE_H){ws.getRow(r-1).addPageBreak();used=48}
       else{ws.getRow(r).height=12;r++;used+=12} // espace entre deux groupes
     }
     used+=gH;
-    const r0=r,r1=r+n-1;
+    const r0=r,r1=r+n-1,rg=r1+1;
     for(let i=0;i<n;i++){
       const row=ws.getRow(r0+i);row.height=rowH;
       row.getCell(5).value=(g.membres[i]||"")+(i===0?"  (chef)":"");
-      if(d.individuelles[i]!=null)row.getCell(7).value=d.individuelles[i];
-      row.getCell(8).value={formula:`IF(AND(ISNUMBER(F${r0}),ISNUMBER(G${r0+i})),(F${r0}+G${r0+i})/2,"")`,result:d.moyennes[i]??""};
+      if(d.individuelles[i]!=null)row.getCell(6).value=d.individuelles[i];
+      row.getCell(7).value={formula:`IF(ISNUMBER(G${rg}),G${rg},"")`,result:d.collective??""};
+      row.getCell(8).value={formula:`IF(AND(ISNUMBER(F${r0+i}),ISNUMBER(G${r0+i})),(F${r0+i}+G${r0+i})/2,"")`,result:d.moyennes[i]??""};
     }
+    /* ligne « Groupe » : la note collective se tape ici, elle est reprise pour chaque membre */
+    ws.getRow(rg).height=rowH;
+    ws.getCell(rg,5).value="Groupe";
+    ws.getCell(rg,6).value={formula:`IFERROR(AVERAGE(F${r0}:F${r1}),"")`,result:d.moyInd??""};
+    if(d.collective!=null)ws.getCell(rg,7).value=d.collective;
+    ws.getCell(rg,8).value={formula:`IFERROR(AVERAGE(H${r0}:H${r1}),"")`,result:d.moyGroupe??""};
     ws.getCell(r0,1).value=d.ordre>=100?"":d.ordre;
     ws.getCell(r0,2).value=`Groupe ${g.numero}`;
     ws.getCell(r0,3).value=ch?{richText:[{text:ch.nom,font:{bold:true,size:13,color:{argb:INK}}},
       {text:[ch.pays,ch.secteur].filter(Boolean).length?"\n"+[ch.pays,ch.secteur].filter(Boolean).join(" · "):"",font:{size:9,color:{argb:"FF5B6873"}}}]}:"Pas encore choisie";
-    if(d.collective!=null)ws.getCell(r0,6).value=d.collective;
-    ws.getCell(r0,9).value={formula:`IFERROR(AVERAGE(H${r0}:H${r1}),"")`,result:d.moyGroupe??""};
-    if(n>1)[1,2,3,4,6,9].forEach(c=>ws.mergeCells(r0,c,r1,c));
-    for(let rr=r0;rr<=r1;rr++)for(let c=1;c<=9;c++){
+    [1,2,3,4].forEach(c=>ws.mergeCells(r0,c,rg,c));
+    for(let rr=r0;rr<=rg;rr++)for(let c=1;c<=8;c++){
       const cell=ws.getCell(rr,c),left=c===3||c===5;
       cell.border=border;
       cell.alignment={vertical:"middle",horizontal:left?"left":"center",wrapText:true,indent:left?1:0};
       if(c>=6)cell.numFmt="0.00";
-      if(c===5||c===7||c===8)cell.fill=fill((rr-r0)%2?ZEBRA:"FFFFFFFF");
+      if(c>=5)cell.fill=fill(rr===rg?SOFT:(rr-r0)%2?ZEBRA:"FFFFFFFF");
+      if(c>=5)cell.font=rr===rg?{bold:true,size:12,color:{argb:c===8?ACC:INK}}:{size:11,bold:c===8};
     }
-    [1,2,9].forEach(c=>ws.getCell(r0,c).fill=fill(SOFT));
+    [1,2].forEach(c=>ws.getCell(r0,c).fill=fill(SOFT));
     ws.getCell(r0,1).font={bold:true,size:16,color:{argb:ACC}};
     ws.getCell(r0,2).font={bold:true,size:12,color:{argb:INK}};
-    ws.getCell(r0,6).font={bold:true,size:12};
-    ws.getCell(r0,9).font={bold:true,size:14,color:{argb:ACC}};
-    for(let rr=r0;rr<=r1;rr++){ws.getCell(rr,8).font={bold:true,size:11};ws.getCell(rr,7).font={size:11};ws.getCell(rr,5).font={size:11}}
     if(ch&&okImg(ch.photo)){const sz=await imgSize(ch.photo);if(sz){
-      const boxW=colPx-20,boxH=rowH*n*96/72-20;
+      const boxW=colPx-20,boxH=rowH*nr*96/72-20;
       let w=boxW,h=w*sz[1]/sz[0];if(h>boxH){h=boxH;w=h*sz[0]/sz[1]}
       const offX=Math.max(0,(colPx-w)/2),offY=Math.min(10,rowH*96/72-2);
       const id=wb.addImage({base64:ch.photo,extension:"jpeg"});
       ws.addImage(id,{tl:{nativeCol:3,nativeColOff:Math.round(offX*9525),nativeRow:r0-1,nativeRowOff:Math.round(offY*9525)},ext:{width:Math.round(w),height:Math.round(h)},editAs:"oneCell"})}}
-    r=r1+1;
+    r=rg+1;
   }
   const buf=await wb.xlsx.writeBuffer();
   return new Blob([buf],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
