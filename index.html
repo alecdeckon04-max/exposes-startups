@@ -497,33 +497,76 @@ async function buildPdf(rows){
 }
 async function buildXlsx(rows){
   const wb=new ExcelJS.Workbook();wb.creator="Exposés startups";
-  const ws=wb.addWorksheet("Notes",{views:[{state:"frozen",ySplit:1}],pageSetup:{orientation:"landscape",fitToPage:true,fitToWidth:1,fitToHeight:0,paperSize:9}});
-  ws.columns=[{header:"Passage",width:9},{header:"Groupe",width:9},{header:"Startup présentée",width:22},{header:"Photo",width:21},{header:"Membre",width:34},
-    {header:"Note collective /20",width:12},{header:"Note individuelle /20",width:12},{header:"Moyenne /20",width:11},{header:"Moyenne du groupe /20",width:13}];
-  const hr=ws.getRow(1);hr.height=32;
-  hr.eachCell(c=>{c.font={bold:true,color:{argb:"FFFFFFFF"}};c.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF13212E"}};c.alignment={vertical:"middle",horizontal:"center",wrapText:true}});
-  const thin={style:"thin",color:{argb:"FFBFC7C1"}},border={top:thin,left:thin,bottom:thin,right:thin};
-  let r=2;
-  for(const {g,ch,d} of rows){
-    const n=Math.max(g.membres.length,1),r0=r,r1=r+n-1,rowH=Math.max(20,100/n);
+  const HEAD=4; // ligne des titres de colonnes
+  const ws=wb.addWorksheet("Notes",{views:[{state:"frozen",ySplit:HEAD,showGridLines:false}],
+    pageSetup:{orientation:"landscape",paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0,horizontalCentered:true,
+      margins:{left:.4,right:.4,top:.5,bottom:.5,header:.3,footer:.3},printTitlesRow:`${HEAD}:${HEAD}`},
+    headerFooter:{oddFooter:"&L&8Exposés de culture d'entreprise : notes des groupes&R&8Page &P / &N"}});
+  const COLS=[["Passage",10],["Groupe",11],["Startup présentée",24],["Photo",28],["Membre",40],
+    ["Note collective\n/20",15],["Note individuelle\n/20",16],["Moyenne\n/20",13],["Moyenne du groupe\n/20",17]];
+  COLS.forEach(([,w],i)=>ws.getColumn(i+1).width=w);
+  const INK="FF13212E",ACC="FF0E7C6B",SOFT="FFE8F3F0",ZEBRA="FFF6F8F5",LINE="FFC9D2CC";
+  const thin={style:"thin",color:{argb:LINE}},border={top:thin,left:thin,bottom:thin,right:thin};
+  const fill=c=>({type:"pattern",pattern:"solid",fgColor:{argb:c}});
+  /* titre */
+  ws.mergeCells(1,1,1,9);ws.getRow(1).height=34;
+  Object.assign(ws.getCell(1,1),{value:"Exposés de culture d'entreprise : notes des groupes"});
+  ws.getCell(1,1).font={bold:true,size:18,color:{argb:INK}};ws.getCell(1,1).alignment={vertical:"middle",indent:1};
+  ws.mergeCells(2,1,2,9);ws.getRow(2).height=22;
+  const date=new Date().toLocaleDateString("fr-FR",{day:"numeric",month:"long",year:"numeric"});
+  ws.getCell(2,1).value=`${rows.length} groupes, classés par ordre de passage  ·  notes sur 20  ·  moyenne d'un membre = (note collective + note individuelle) ÷ 2  ·  ${date}`;
+  ws.getCell(2,1).font={size:10,color:{argb:"FF5B6873"}};ws.getCell(2,1).alignment={vertical:"middle",indent:1};
+  ws.getRow(3).height=10;
+  /* titres de colonnes */
+  const hr=ws.getRow(HEAD);hr.height=48;
+  COLS.forEach(([t],i)=>{const c=hr.getCell(i+1);c.value=t;c.font={bold:true,size:11,color:{argb:"FFFFFFFF"}};c.fill=fill(INK);
+    c.alignment={vertical:"middle",horizontal:i===2||i===4?"left":"center",wrapText:true,indent:i===2||i===4?1:0};c.border={left:{style:"thin",color:{argb:INK}},right:{style:"thin",color:{argb:INK}}}});
+  const MEMBER_H=27,PHOTO_MIN_H=140; // hauteurs en points
+  const colPx=Math.round(COLS[3][1]*7+5);
+  /* À l'impression, un groupe n'est jamais coupé entre deux pages (hauteur utile estimée d'une page paysage, en points). */
+  const PAGE_H=640;let used=34+22+10+48;
+  let r=HEAD+1;
+  for(const [k,{g,ch,d}] of rows.entries()){
+    const n=Math.max(g.membres.length,1);
+    const rowH=Math.max(MEMBER_H,Math.ceil(PHOTO_MIN_H/n)),gH=rowH*n;
+    if(k>0){
+      if(used+12+gH>PAGE_H){ws.getRow(r-1).addPageBreak();used=48}
+      else{ws.getRow(r).height=12;r++;used+=12} // espace entre deux groupes
+    }
+    used+=gH;
+    const r0=r,r1=r+n-1;
     for(let i=0;i<n;i++){
       const row=ws.getRow(r0+i);row.height=rowH;
-      row.getCell(5).value=(g.membres[i]||"")+(i===0?" (chef)":"");
+      row.getCell(5).value=(g.membres[i]||"")+(i===0?"  (chef)":"");
       if(d.individuelles[i]!=null)row.getCell(7).value=d.individuelles[i];
       row.getCell(8).value={formula:`IF(AND(ISNUMBER(F${r0}),ISNUMBER(G${r0+i})),(F${r0}+G${r0+i})/2,"")`,result:d.moyennes[i]??""};
     }
-    ws.getCell(r0,1).value=d.ordre>=100?"":d.ordre;ws.getCell(r0,2).value=g.numero;ws.getCell(r0,3).value=ch?ch.nom:"Pas encore choisie";
+    ws.getCell(r0,1).value=d.ordre>=100?"":d.ordre;
+    ws.getCell(r0,2).value=`Groupe ${g.numero}`;
+    ws.getCell(r0,3).value=ch?{richText:[{text:ch.nom,font:{bold:true,size:13,color:{argb:INK}}},
+      {text:[ch.pays,ch.secteur].filter(Boolean).length?"\n"+[ch.pays,ch.secteur].filter(Boolean).join(" · "):"",font:{size:9,color:{argb:"FF5B6873"}}}]}:"Pas encore choisie";
     if(d.collective!=null)ws.getCell(r0,6).value=d.collective;
     ws.getCell(r0,9).value={formula:`IFERROR(AVERAGE(H${r0}:H${r1}),"")`,result:d.moyGroupe??""};
     if(n>1)[1,2,3,4,6,9].forEach(c=>ws.mergeCells(r0,c,r1,c));
-    for(let rr=r0;rr<=r1;rr++)for(let c=1;c<=9;c++){const cell=ws.getCell(rr,c);cell.border=border;
-      cell.alignment={vertical:"middle",horizontal:c===3||c===5?"left":"center",wrapText:true};
+    for(let rr=r0;rr<=r1;rr++)for(let c=1;c<=9;c++){
+      const cell=ws.getCell(rr,c),left=c===3||c===5;
+      cell.border=border;
+      cell.alignment={vertical:"middle",horizontal:left?"left":"center",wrapText:true,indent:left?1:0};
       if(c>=6)cell.numFmt="0.00";
-      if(c===8||c===9||c===2)cell.font={bold:true}}
-    ws.getCell(r0,3).font={bold:true};
+      if(c===5||c===7||c===8)cell.fill=fill((rr-r0)%2?ZEBRA:"FFFFFFFF");
+    }
+    [1,2,9].forEach(c=>ws.getCell(r0,c).fill=fill(SOFT));
+    ws.getCell(r0,1).font={bold:true,size:16,color:{argb:ACC}};
+    ws.getCell(r0,2).font={bold:true,size:12,color:{argb:INK}};
+    ws.getCell(r0,6).font={bold:true,size:12};
+    ws.getCell(r0,9).font={bold:true,size:14,color:{argb:ACC}};
+    for(let rr=r0;rr<=r1;rr++){ws.getCell(rr,8).font={bold:true,size:11};ws.getCell(rr,7).font={size:11};ws.getCell(rr,5).font={size:11}}
     if(ch&&okImg(ch.photo)){const sz=await imgSize(ch.photo);if(sz){
-      const boxH=rowH*n*96/72-10,boxW=140;let h=Math.min(boxH,95),w=h*sz[0]/sz[1];if(w>boxW){w=boxW;h=w*sz[1]/sz[0]}
-      const id=wb.addImage({base64:ch.photo,extension:"jpeg"});ws.addImage(id,{tl:{col:3.05,row:r0-1+0.08},ext:{width:w,height:h},editAs:"oneCell"})}}
+      const boxW=colPx-20,boxH=rowH*n*96/72-20;
+      let w=boxW,h=w*sz[1]/sz[0];if(h>boxH){h=boxH;w=h*sz[0]/sz[1]}
+      const offX=Math.max(0,(colPx-w)/2),offY=Math.min(10,rowH*96/72-2);
+      const id=wb.addImage({base64:ch.photo,extension:"jpeg"});
+      ws.addImage(id,{tl:{nativeCol:3,nativeColOff:Math.round(offX*9525),nativeRow:r0-1,nativeRowOff:Math.round(offY*9525)},ext:{width:Math.round(w),height:Math.round(h)},editAs:"oneCell"})}}
     r=r1+1;
   }
   const buf=await wb.xlsx.writeBuffer();
