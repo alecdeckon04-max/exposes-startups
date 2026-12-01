@@ -102,6 +102,20 @@ textarea{min-height:84px;resize:vertical}
 .inline input{flex:1;min-width:160px}
 .hint{font-size:13px;color:var(--muted,#667)}
 #oldb{display:none;margin:12px 0;padding:12px 14px;border-radius:12px;background:#FFF4D6;color:#5A4300;font-size:15px;line-height:1.45;border:1px solid #F0D58A}
+.ncard{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;display:grid;gap:12px;min-width:0}
+.nhead{display:grid;grid-template-columns:96px minmax(0,1fr) auto auto;gap:14px;align-items:center}
+.nhead .thumb{width:96px}
+.nhead h3{font-size:24px}
+.nfield{font-size:13px}
+.nfield input{width:96px!important;text-align:center}
+@media (max-width:640px){.nhead{grid-template-columns:72px minmax(0,1fr)}.nhead .thumb{width:72px}.nfield input{width:100%!important}}
+.ntab{width:100%;border-collapse:collapse;font-size:15px}
+.ntab th{text-align:left;font:500 12px var(--mono);text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:6px 8px;border-bottom:1px solid var(--line)}
+.ntab td{padding:6px 8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.ntab td input{width:90px;text-align:center;border:1px solid var(--line);border-radius:8px;padding:7px;background:var(--bg);font-size:16px;color:inherit}
+.ntab .moy{font-weight:700;white-space:nowrap}
+.ntab tr.tot td{font-weight:700;border-bottom:0}
+input.bad{border-color:var(--stamp)!important;box-shadow:0 0 0 2px var(--stamp)}
 </style>
 </head>
 <body>
@@ -130,7 +144,6 @@ textarea{min-height:84px;resize:vertical}
   <div id="foot" class="muted" style="font-size:14px;display:grid;gap:10px"></div>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script>
 const $=s=>document.querySelector(s);
 const esc=t=>String(t??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -189,7 +202,8 @@ function render(){
   $("#go-form").hidden=view.name==="form"||isProf();
   $("#go-form").textContent=myGroup()?"Modifier mon groupe":"Inscrire mon groupe";
   if(view.name==="form")return;
-  if(view.name==="group")renderGroup(view.num);else renderList();
+  if(view.name==="notes"&&!isProf())view={name:"list"};
+  if(view.name==="group")renderGroup(view.num);else if(view.name==="notes")renderNotes();else renderList();
   renderAdmin();renderFoot();
 }
 
@@ -272,7 +286,7 @@ async function doChoose(num,idx,btn){
 function renderFoot(){
   const f=$("#foot");
   if(isProf()){f.innerHTML=`<div><button class="linkbtn" id="logout">Quitter le mode ${role==="admin"?"administrateur":"professeur"}</button></div>`;
-    $("#logout").onclick=()=>{role=null;roleCode=null;store.set("codeRole",null);render()};return}
+    $("#logout").onclick=()=>{if(view.name==="notes")view={name:"list"};notes={};notesLoaded=false;role=null;roleCode=null;store.set("codeRole",null);render()};return}
   if((codeOpen&&$("#pform"))||(editOpen&&$("#eform")))return;
   let html="";
   if(!myGroup())html+=editOpen?`<form id="eform" class="notice" style="max-width:460px" novalidate>
@@ -302,99 +316,261 @@ function renderFoot(){
     catch(x){err.textContent=x.message}};
 }
 
-/* ---------- administrateur ---------- */
+/* ---------- professeur / administrateur : notes, ordre de passage, exports ---------- */
+/* Ordre de passage du jour de l'exposé (groupes déplacés par le prof) ; modifiable dans la feuille de notes. */
+const DEF_ORDRE={10:4,9:5,17:15,3:8,13:9,7:7,5:17,1:13,4:3,8:1,12:12,16:14,11:2,6:6,2:10,14:11,15:16};
+let notes={},notesLoaded=false,notesErr=null,notesLoading=null;
+const saveQ={},saveState={};
+function loadNotes(){
+  if(notesLoading)return notesLoading;
+  notesLoading=(async()=>{try{notes=await api("listNotes",roleCode)||{};notesLoaded=true;notesErr=null}catch(e){notesErr=e.message}})().finally(()=>{notesLoading=null});
+  return notesLoading;
+}
+const numOrNull=v=>{if(v===""||v==null)return null;const n=Number(String(v).replace(",","."));return isFinite(n)?n:NaN};
+const fmt=n=>n==null||isNaN(n)?"":String(Math.round(n*100)/100).replace(".",",");
+function ordreOf(g){const n=notes[g.numero];return n&&n.ordre!=null?n.ordre:(DEF_ORDRE[g.numero]??100+g.numero)}
+function sortedGroups(){return groups.slice().sort((a,b)=>ordreOf(a)-ordreOf(b)||a.numero-b.numero)}
+function noteData(g){
+  const n=notes[g.numero]||{},col=n.collective??null,ind=g.membres.map((_,i)=>(n.individuelles||[])[i]??null);
+  const moy=ind.map(x=>col!=null&&x!=null?(col+x)/2:null),ok=moy.filter(x=>x!=null);
+  return {ordre:ordreOf(g),collective:col,individuelles:ind,moyennes:moy,moyGroupe:ok.length?ok.reduce((s,x)=>s+x,0)/ok.length:null};
+}
+
 function renderAdmin(){
   const a=$("#admin");
-  if(role!=="admin"){a.hidden=true;return}
+  if(!isProf()){a.hidden=true;return}
   a.hidden=false;
-  a.innerHTML=`<h3>Espace administrateur</h3>
-   <div class="inline"><button class="btn primary small" id="pdf" ${groups.length?"":"disabled"}>Préparer le PDF des groupes</button><span class="muted" id="pdfmsg" style="font-size:14px"></span></div>
-   <div class="inline" id="pdfout" hidden style="margin-top:10px">
+  a.innerHTML=`<h3>Notes des groupes</h3>
+   <p class="muted" style="font-size:14px">Ordre de passage, note collective, note individuelle de chaque membre et moyenne. L’export reprend la photo de la startup choisie, les membres et les notes.</p>
+   <div class="inline">${view.name==="notes"?"":`<button class="btn primary small" id="gonotes">Ouvrir la feuille de notes</button>`}
+     <button class="btn small" id="xpdf" ${groups.length?"":"disabled"}>Exporter en PDF</button>
+     <button class="btn small" id="xxls" ${groups.length?"":"disabled"}>Exporter en Excel</button>
+     <span class="muted" id="pdfmsg" style="font-size:14px"></span></div>
+   <div class="inline" id="pdfout" hidden style="margin-top:6px">
      <button class="btn primary small" id="pdfshare" hidden>Partager (WhatsApp…)</button>
      <button class="btn small" id="pdfdl">Télécharger</button>
-     <a class="btn small" id="pdfopen" target="_blank" rel="noopener">Ouvrir le PDF</a>
+     <a class="btn small" id="pdfopen" target="_blank" rel="noopener">Ouvrir</a>
    </div>`;
-  $("#pdf").onclick=()=>makePdf();
+  const gn=$("#gonotes");if(gn)gn.onclick=()=>{view={name:"notes"};showMsg("");render();scrollTo(0,0)};
+  $("#xpdf").onclick=()=>makeExport("pdf");
+  $("#xxls").onclick=()=>makeExport("xlsx");
   wirePdf();
 }
 
-/* ---------- PDF ---------- */
-function imgSize(u){return new Promise(r=>{const i=new Image();i.onload=()=>r([i.naturalWidth,i.naturalHeight]);i.onerror=()=>r(null);i.src=u})}
-async function buildPdf(list){
-  const doc=new window.jspdf.jsPDF({unit:"mm",format:"a4"}),W=210,M=18,TW=W-2*M;let y=M;
-  const need=h=>{if(y+h>282){doc.addPage();y=M}};
-  const text=(t,size,style="normal",color=[19,33,46],gap=1.5)=>{doc.setFont("helvetica",style);doc.setFontSize(size);doc.setTextColor(...color);
-    const lines=doc.splitTextToSize(String(t),TW);const lh=size*.42;need(lines.length*lh);doc.text(lines,M,y+lh*.8);y+=lines.length*lh+gap};
-  const date=new Date().toLocaleDateString("fr-FR",{day:"numeric",month:"long",year:"numeric"});
-  const done=list.filter(g=>g.choix!==null).length;
-  text("Exposés : startups africaines",22,"bold");
-  text(`${list.length} groupes inscrits · ${done} startup${done>1?"s":""} choisie${done>1?"s":""} par le professeur · ${date}`,10,"normal",[91,104,115],6);
-  text("Récapitulatif",14,"bold",[19,33,46],2);
-  doc.setDrawColor(217,223,218);
-  list.forEach(g=>{const c=g.choix;const st=c!==null&&g.startups[c]?g.startups[c].nom:"En attente du choix";
-    need(8);doc.setFont("helvetica","bold");doc.setFontSize(10);doc.setTextColor(19,33,46);
-    doc.text(`Groupe ${g.numero}`,M,y+4);doc.setFont("helvetica","normal");
-    doc.text(doc.splitTextToSize(`Chef : ${g.membres[0]||"-"}`,70)[0],M+24,y+4);
-    doc.setFont("helvetica",c!==null?"bold":"italic");doc.text(doc.splitTextToSize(st,TW-100)[0],M+100,y+4);
-    y+=7;doc.line(M,y-1,W-M,y-1)});
-  y+=6;
-  for(const g of list){
-    need(40);doc.setDrawColor(14,124,107);doc.setLineWidth(.6);doc.line(M,y,W-M,y);doc.setLineWidth(.2);y+=3;
-    text(`Groupe ${g.numero}`,16,"bold",[14,124,107],1);
-    text(`Chef de groupe : ${g.membres[0]||"-"}`,11,"bold");
-    text(`Membres (${g.membres.length}) : ${g.membres.join(", ")}`,10,"normal",[19,33,46],3);
-    const ch=g.choix!==null?g.startups[g.choix]:null;
-    if(ch){
-      text("Startup retenue par le professeur",10,"bold",[184,50,31],1);
-      let h=0,w=0;
-      if(okImg(ch.photo)){const sz=await imgSize(ch.photo);if(sz){h=Math.min(45*sz[1]/sz[0],50);w=h*sz[0]/sz[1];need(h+2);
-        try{doc.addImage(ch.photo,"JPEG",M,y,w,h)}catch(e){h=0}}}
-      const y0=y,tx=h?M+52:M,tw=h?TW-52:TW;
-      doc.setFont("helvetica","bold");doc.setFontSize(14);doc.setTextColor(19,33,46);doc.text(doc.splitTextToSize(ch.nom,tw),tx,y+5);
-      doc.setFont("helvetica","normal");doc.setFontSize(9);doc.setTextColor(91,104,115);
-      doc.text(doc.splitTextToSize([ch.pays,ch.secteur].filter(Boolean).join(" · "),tw),tx,y+10);
-      doc.setFontSize(10);doc.setTextColor(19,33,46);const dl=doc.splitTextToSize(ch.description||"",tw);doc.text(dl,tx,y+16);
-      y=Math.max(y0+h,y+16+dl.length*4.2)+3;
-    }else text("En attente du choix du professeur.",10,"italic",[91,104,115],1);
-    text(`Propositions du groupe : ${g.startups.map(s=>s.nom).join(" · ")}`,9,"normal",[91,104,115],7);
+/* ---------- feuille de notes ---------- */
+function renderNotes(){
+  const m=$("#main");
+  if(m.querySelector("#notesheet")&&m.contains(document.activeElement)&&document.activeElement.tagName==="INPUT")return; // ne pas effacer une saisie en cours
+  if(!notesLoaded){
+    m.innerHTML=`<div class="empty"><p class="muted">${notesErr?esc(notesErr):"Chargement des notes…"}</p>${notesErr?`<button class="btn small" id="nretry">Réessayer</button>`:""}</div>`;
+    const r=$("#nretry");if(r)r.onclick=()=>{notesErr=null;renderNotes();loadNotes().then(render)};
+    if(!notesErr&&!notesLoading)loadNotes().then(render);
+    return;
   }
-  return doc;
+  const list=sortedGroups();
+  m.innerHTML=`<div id="notesheet" style="display:grid;gap:16px">
+   <div class="bar"><h2 style="font-size:28px">Feuille de notes</h2><span class="muted" style="font-size:14px">Notes sur 20 · enregistrement automatique · moyenne = (collective + individuelle) ÷ 2</span></div>
+   ${list.map(g=>{const d=noteData(g),ch=g.choix!==null?g.startups[g.choix]:null;return `
+   <section class="ncard" data-n="${g.numero}">
+     <div class="nhead">
+       <div class="thumb">${ch&&okImg(ch.photo)?`<img src="${ch.photo}" alt="">`:initials(ch?ch.nom:"?")}</div>
+       <div style="min-width:0"><h3>Groupe ${g.numero}</h3><p class="muted" style="font-size:14px">${ch?esc(ch.nom):"Startup pas encore choisie"}</p></div>
+       <label class="nfield">Passage n°<input type="text" inputmode="numeric" data-k="ordre" value="${esc(d.ordre>=100?"":d.ordre)}" maxlength="3"></label>
+       <label class="nfield">Note collective<input type="text" inputmode="decimal" data-k="col" value="${fmt(d.collective)}" maxlength="5" placeholder="/20"></label>
+     </div>
+     <table class="ntab"><thead><tr><th>Membre</th><th>Note individuelle</th><th>Moyenne</th></tr></thead><tbody>
+     ${g.membres.map((x,i)=>`<tr><td>${esc(x)}</td><td><input type="text" inputmode="decimal" data-k="ind" data-i="${i}" value="${fmt(d.individuelles[i])}" maxlength="5" placeholder="/20" aria-label="Note individuelle de ${esc(x)}"></td><td class="moy" data-m="${i}">${fmt(d.moyennes[i])||"—"}</td></tr>`).join("")}
+     <tr class="tot"><td colspan="2">Moyenne du groupe</td><td class="moy" data-mg>${fmt(d.moyGroupe)||"—"}</td></tr></tbody></table>
+     <p class="hint nst" role="status">${esc(saveState[g.numero]||"")}</p>
+   </section>`}).join("")}</div>`;
+  m.querySelectorAll(".ncard").forEach(card=>{
+    const num=Number(card.dataset.n);
+    card.querySelectorAll("input").forEach(inp=>{
+      inp.oninput=()=>{readCard(card,num);queueSave(num,800)};
+      inp.onchange=()=>{readCard(card,num);queueSave(num,0);if(inp.dataset.k==="ordre")setTimeout(()=>{if(!m.contains(document.activeElement)||document.activeElement.tagName!=="INPUT")renderNotes()},50)};
+    });
+  });
 }
-function loadJsPdf(){
-  if(window.jspdf)return Promise.resolve();
-  return new Promise((res,rej)=>{const s=document.createElement("script");
-    s.src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js";s.onload=()=>window.jspdf?res():rej(new Error("jsPDF"));s.onerror=()=>rej(new Error("jsPDF"));document.head.appendChild(s)})}
-/* Le PDF est d'abord préparé, puis l'utilisateur choisit Partager / Télécharger / Ouvrir :
+/* Lit la carte d'un groupe, vérifie les notes et met à jour les moyennes affichées. */
+function readCard(card,num){
+  const g=groups.find(x=>x.numero===num);if(!g)return false;
+  let bad=false;
+  const chk=(inp,n)=>{const b=n!=null&&(isNaN(n)||n<0||n>20);inp.classList.toggle("bad",b);if(b)bad=true;return b?null:n};
+  const colIn=card.querySelector('[data-k="col"]');
+  const col=chk(colIn,numOrNull(colIn.value.trim()));
+  const ind=g.membres.map((_,i)=>{const inp=card.querySelector(`[data-k="ind"][data-i="${i}"]`);return chk(inp,numOrNull(inp.value.trim()))});
+  const oi=card.querySelector('[data-k="ordre"]'),o=numOrNull(oi.value.trim()),ob=o!=null&&(isNaN(o)||o<1||o>999);
+  oi.classList.toggle("bad",ob);
+  const prev=notes[num]&&notes[num].ordre!=null?notes[num].ordre:(DEF_ORDRE[num]??null);
+  notes[num]={ordre:ob?prev:(o==null?null:Math.round(o)),collective:col,individuelles:ind};
+  const d=noteData(g);
+  d.moyennes.forEach((x,i)=>{card.querySelector(`[data-m="${i}"]`).textContent=fmt(x)||"—"});
+  card.querySelector("[data-mg]").textContent=fmt(d.moyGroupe)||"—";
+  if(bad||ob){setSaveState(num,ob?"Le numéro de passage doit être un nombre (ex. 4).":"Une note doit être entre 0 et 20 (ex. 14,5).");return false}
+  return true;
+}
+function setSaveState(num,t){saveState[num]=t;const c=document.querySelector(`.ncard[data-n="${num}"] .nst`);if(c)c.textContent=t}
+function queueSave(num,delay){
+  const q=saveQ[num]||(saveQ[num]={timer:null,running:null,again:false});
+  clearTimeout(q.timer);
+  q.timer=setTimeout(()=>runSave(num),delay);
+}
+async function runSave(num){
+  const q=saveQ[num];clearTimeout(q.timer);q.timer=null;
+  if(q.running){q.again=true;return q.running}
+  const card=document.querySelector(`.ncard[data-n="${num}"]`);
+  if(card&&!readCard(card,num))return;
+  const n=notes[num];if(!n)return;
+  setSaveState(num,"Enregistrement…");
+  q.running=(async()=>{
+    try{await api("saveNotes",roleCode,num,{ordre:n.ordre,collective:n.collective,individuelles:n.individuelles});setSaveState(num,"Enregistré ✓")}
+    catch(e){setSaveState(num,"Non enregistré : "+e.message)}
+  })();
+  await q.running;q.running=null;
+  if(q.again){q.again=false;return runSave(num)}
+}
+async function flushSaves(){
+  const ps=[];
+  for(const k in saveQ){const q=saveQ[k];if(q.timer)ps.push(runSave(Number(k)));else if(q.running)ps.push(q.running)}
+  await Promise.all(ps);
+}
+
+/* ---------- exports PDF et Excel ---------- */
+function imgSize(u){return new Promise(r=>{const i=new Image();i.onload=()=>r([i.naturalWidth,i.naturalHeight]);i.onerror=()=>r(null);i.src=u})}
+function exportRows(){return sortedGroups().map(g=>{const ch=g.choix!==null?g.startups[g.choix]:null;return {g,ch,d:noteData(g)}})}
+const passage=d=>d.ordre>=100?"-":String(d.ordre);
+async function buildPdf(rows){
+  const doc=new window.jspdf.jsPDF({unit:"mm",format:"a4"}),W=210,M=15,TW=W-2*M;let y=M;
+  const INK=[19,33,46],MUT=[91,104,115],ACC=[14,124,107],LINE=[217,223,218];
+  const need=h=>{if(y+h>283){doc.addPage();y=M;return true}return false};
+  const date=new Date().toLocaleDateString("fr-FR",{day:"numeric",month:"long",year:"numeric"});
+  doc.setFont("helvetica","bold");doc.setFontSize(19);doc.setTextColor(...INK);doc.text("Exposés de culture d'entreprise : notes des groupes",M,y+7);y+=12;
+  doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...MUT);
+  doc.text(doc.splitTextToSize(`${rows.length} groupes, classés par ordre de passage · notes sur 20 · moyenne d'un membre = (note collective + note individuelle) / 2 · ${date}`,TW),M,y+3);y+=12;
+  /* tableau récapitulatif */
+  const cols=[[M,"Passage"],[M+20,"Groupe"],[M+42,"Startup présentée"],[M+112,"Note collective"],[M+146,"Moyenne du groupe"]];
+  const head=()=>{doc.setFillColor(...INK);doc.rect(M,y,TW,7,"F");doc.setFont("helvetica","bold");doc.setFontSize(9);doc.setTextColor(255,255,255);
+    cols.forEach(([x,t])=>doc.text(t,x+2,y+4.8));y+=7};
+  head();
+  rows.forEach(({g,ch,d},k)=>{
+    if(need(7))head();
+    if(k%2){doc.setFillColor(245,247,243);doc.rect(M,y,TW,7,"F")}
+    doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...INK);
+    doc.text(passage(d),cols[0][0]+2,y+4.8);doc.text(`Groupe ${g.numero}`,cols[1][0]+2,y+4.8);
+    doc.text(doc.splitTextToSize(ch?ch.nom:"Pas encore choisie",66)[0],cols[2][0]+2,y+4.8);
+    doc.text(fmt(d.collective)||"-",cols[3][0]+2,y+4.8);doc.setFont("helvetica","bold");doc.text(fmt(d.moyGroupe)||"-",cols[4][0]+2,y+4.8);
+    y+=7});
+  doc.setDrawColor(...LINE);doc.line(M,y,W-M,y);
+  /* une fiche par groupe */
+  doc.addPage();y=M;
+  for(const {g,ch,d} of rows){
+    const rowH=6.5,photoH=34,blockH=13+photoH+3+(g.membres.length+2)*rowH+9;
+    need(blockH);
+    doc.setFillColor(...ACC);doc.rect(M,y,TW,10,"F");doc.setFont("helvetica","bold");doc.setFontSize(13);doc.setTextColor(255,255,255);
+    doc.text(`Passage n° ${passage(d)}  ·  Groupe ${g.numero}`,M+3,y+6.8);
+    doc.setFontSize(10);doc.text(`Moyenne du groupe : ${fmt(d.moyGroupe)||"-"} / 20`,W-M-3,y+6.8,{align:"right"});y+=13;
+    let pw=0;
+    if(ch&&okImg(ch.photo)){const sz=await imgSize(ch.photo);if(sz){let h=photoH,w=h*sz[0]/sz[1];if(w>55){w=55;h=w*sz[1]/sz[0]}
+      try{doc.addImage(ch.photo,"JPEG",M,y,w,h);pw=w+6}catch(e){}}}
+    const tx=M+pw,tw=TW-pw;
+    doc.setFont("helvetica","bold");doc.setFontSize(15);doc.setTextColor(...INK);doc.text(doc.splitTextToSize(ch?ch.nom:"Startup pas encore choisie",tw)[0],tx,y+6);
+    doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...MUT);
+    if(ch)doc.text(doc.splitTextToSize([ch.pays,ch.secteur].filter(Boolean).join(" · ")||" ",tw)[0],tx,y+11.5);
+    doc.setTextColor(...INK);doc.setFontSize(10.5);doc.text("Note collective :",tx,y+20);doc.setFont("helvetica","bold");doc.text(`${fmt(d.collective)||"-"} / 20`,tx+30,y+20);
+    doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...MUT);doc.text(doc.splitTextToSize(`Chef de groupe : ${g.membres[0]||"-"} · ${g.membres.length} membres`,tw)[0],tx,y+26);
+    y+=photoH+3;
+    const c=[[M,"N°"],[M+10,"Membre"],[M+100,"Note collective"],[M+130,"Note individuelle"],[M+162,"Moyenne"]];
+    doc.setFillColor(...INK);doc.rect(M,y,TW,rowH,"F");doc.setFont("helvetica","bold");doc.setFontSize(9);doc.setTextColor(255,255,255);
+    c.forEach(([x,t])=>doc.text(t,x+2,y+4.4));y+=rowH;
+    g.membres.forEach((nm,i)=>{
+      if(i%2){doc.setFillColor(245,247,243);doc.rect(M,y,TW,rowH,"F")}
+      doc.setFont("helvetica","normal");doc.setFontSize(9.5);doc.setTextColor(...INK);
+      doc.text(String(i+1),c[0][0]+2,y+4.4);doc.text(doc.splitTextToSize(nm+(i===0?" (chef)":""),86)[0],c[1][0]+2,y+4.4);
+      doc.text(fmt(d.collective)||"-",c[2][0]+2,y+4.4);doc.text(fmt(d.individuelles[i])||"-",c[3][0]+2,y+4.4);
+      doc.setFont("helvetica","bold");doc.text(fmt(d.moyennes[i])||"-",c[4][0]+2,y+4.4);y+=rowH});
+    doc.setFillColor(231,236,230);doc.rect(M,y,TW,rowH,"F");doc.setFont("helvetica","bold");doc.setFontSize(9.5);doc.setTextColor(...INK);
+    doc.text("Moyenne du groupe",c[1][0]+2,y+4.4);doc.text(fmt(d.moyGroupe)||"-",c[4][0]+2,y+4.4);y+=rowH+9;
+  }
+  const n=doc.getNumberOfPages();
+  for(let p=1;p<=n;p++){doc.setPage(p);doc.setFont("helvetica","normal");doc.setFontSize(8);doc.setTextColor(...MUT);doc.text(`Page ${p} / ${n}`,W-M,292,{align:"right"});doc.text("Exposés de culture d'entreprise : notes des groupes",M,292)}
+  return doc.output("blob");
+}
+async function buildXlsx(rows){
+  const wb=new ExcelJS.Workbook();wb.creator="Exposés startups";
+  const ws=wb.addWorksheet("Notes",{views:[{state:"frozen",ySplit:1}],pageSetup:{orientation:"landscape",fitToPage:true,fitToWidth:1,fitToHeight:0,paperSize:9}});
+  ws.columns=[{header:"Passage",width:9},{header:"Groupe",width:9},{header:"Startup présentée",width:22},{header:"Photo",width:21},{header:"Membre",width:34},
+    {header:"Note collective /20",width:12},{header:"Note individuelle /20",width:12},{header:"Moyenne /20",width:11},{header:"Moyenne du groupe /20",width:13}];
+  const hr=ws.getRow(1);hr.height=32;
+  hr.eachCell(c=>{c.font={bold:true,color:{argb:"FFFFFFFF"}};c.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF13212E"}};c.alignment={vertical:"middle",horizontal:"center",wrapText:true}});
+  const thin={style:"thin",color:{argb:"FFBFC7C1"}},border={top:thin,left:thin,bottom:thin,right:thin};
+  let r=2;
+  for(const {g,ch,d} of rows){
+    const n=Math.max(g.membres.length,1),r0=r,r1=r+n-1,rowH=Math.max(20,100/n);
+    for(let i=0;i<n;i++){
+      const row=ws.getRow(r0+i);row.height=rowH;
+      row.getCell(5).value=(g.membres[i]||"")+(i===0?" (chef)":"");
+      if(d.individuelles[i]!=null)row.getCell(7).value=d.individuelles[i];
+      row.getCell(8).value={formula:`IF(AND(ISNUMBER(F${r0}),ISNUMBER(G${r0+i})),(F${r0}+G${r0+i})/2,"")`,result:d.moyennes[i]??""};
+    }
+    ws.getCell(r0,1).value=d.ordre>=100?"":d.ordre;ws.getCell(r0,2).value=g.numero;ws.getCell(r0,3).value=ch?ch.nom:"Pas encore choisie";
+    if(d.collective!=null)ws.getCell(r0,6).value=d.collective;
+    ws.getCell(r0,9).value={formula:`IFERROR(AVERAGE(H${r0}:H${r1}),"")`,result:d.moyGroupe??""};
+    if(n>1)[1,2,3,4,6,9].forEach(c=>ws.mergeCells(r0,c,r1,c));
+    for(let rr=r0;rr<=r1;rr++)for(let c=1;c<=9;c++){const cell=ws.getCell(rr,c);cell.border=border;
+      cell.alignment={vertical:"middle",horizontal:c===3||c===5?"left":"center",wrapText:true};
+      if(c>=6)cell.numFmt="0.00";
+      if(c===8||c===9||c===2)cell.font={bold:true}}
+    ws.getCell(r0,3).font={bold:true};
+    if(ch&&okImg(ch.photo)){const sz=await imgSize(ch.photo);if(sz){
+      const boxH=rowH*n*96/72-10,boxW=140;let h=Math.min(boxH,95),w=h*sz[0]/sz[1];if(w>boxW){w=boxW;h=w*sz[1]/sz[0]}
+      const id=wb.addImage({base64:ch.photo,extension:"jpeg"});ws.addImage(id,{tl:{col:3.05,row:r0-1+0.08},ext:{width:w,height:h},editAs:"oneCell"})}}
+    r=r1+1;
+  }
+  const buf=await wb.xlsx.writeBuffer();
+  return new Blob([buf],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+}
+function loadScript(urls,test){
+  if(test())return Promise.resolve();
+  return urls.reduce((p,u)=>p.catch(()=>new Promise((res,rej)=>{const s=document.createElement("script");s.src=u;
+    s.onload=()=>test()?res():rej(new Error("lib"));s.onerror=()=>{s.remove();rej(new Error("lib"))};document.head.appendChild(s)})),Promise.reject());
+}
+const loadJsPdf=()=>loadScript(["https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js","https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"],()=>!!window.jspdf);
+const loadExcel=()=>loadScript(["https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js","https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"],()=>!!window.ExcelJS);
+/* Le fichier est d'abord préparé, puis l'utilisateur choisit Partager / Télécharger / Ouvrir :
    le partage (WhatsApp) exige un nouveau clic, et certains navigateurs bloquent les téléchargements automatiques.
-   L'état est gardé à part, car l'espace admin est redessiné à chaque actualisation de la liste. */
+   L'état est gardé à part, car l'espace prof est redessiné à chaque actualisation de la liste. */
 let pdfReady=null,pdfMsg="",pdfBusy=false;
 function setPdfMsg(t){pdfMsg=t;const m=$("#pdfmsg");if(m)m.textContent=t}
 function wirePdf(){
   const out=$("#pdfout");if(!out)return;
-  const b=$("#pdf");if(b)b.disabled=pdfBusy||!groups.length;
+  ["#xpdf","#xxls"].forEach(s=>{const b=$(s);if(b)b.disabled=pdfBusy||!groups.length});
   setPdfMsg(pdfMsg);
   if(!pdfReady){out.hidden=true;return}
-  const {url,file,name,canShare}=pdfReady;
+  const {url,file,name,canShare,kind}=pdfReady;
   $("#pdfshare").hidden=!canShare;
-  $("#pdfshare").onclick=async()=>{try{await navigator.share({files:[file],title:"Groupes – exposés startups"});setPdfMsg("PDF partagé.")}catch(e){if(e&&e.name!=="AbortError")setPdfMsg("Le partage a échoué : utilise « Télécharger ».")}};
+  $("#pdfshare").onclick=async()=>{try{await navigator.share({files:[file],title:"Notes des groupes"});setPdfMsg("Fichier partagé.")}catch(e){if(e&&e.name!=="AbortError")setPdfMsg("Le partage a échoué : utilise « Télécharger ».")}};
   $("#pdfdl").onclick=()=>{try{const a=document.createElement("a");a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setPdfMsg("Téléchargement lancé : regarde dans tes téléchargements.")}catch(e){window.open(url,"_blank")}};
-  $("#pdfopen").href=url;
+  $("#pdfopen").href=url;$("#pdfopen").hidden=kind!=="pdf";
   out.hidden=false;
 }
-async function makePdf(){
-  if(pdfBusy)return;pdfBusy=true;setPdfMsg("Préparation du PDF…");wirePdf();
+async function makeExport(kind){
+  if(pdfBusy)return;pdfBusy=true;setPdfMsg(kind==="pdf"?"Préparation du PDF…":"Préparation du fichier Excel…");wirePdf();
   try{
-    await loadJsPdf();
-    await load();
-    const doc=await buildPdf(groups);
-    const name=`groupes-exposes-startups-${new Date().toISOString().slice(0,10)}.pdf`;
-    const blob=doc.output("blob");
-    let file=null;try{file=new File([blob],name,{type:"application/pdf"})}catch(_){}
+    await (kind==="pdf"?loadJsPdf():loadExcel());
+    await flushSaves();
+    await Promise.all([load(),loadNotes()]);
+    if(!notesLoaded)throw new Error(notesErr||"notes");
+    const rows=exportRows();
+    const blob=kind==="pdf"?await buildPdf(rows):await buildXlsx(rows);
+    const name=`notes-exposes-${new Date().toISOString().slice(0,10)}.${kind}`;
+    const type=kind==="pdf"?"application/pdf":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    let file=null;try{file=new File([blob],name,{type})}catch(_){}
     let canShare=false;try{canShare=!!(file&&navigator.canShare&&navigator.share&&navigator.canShare({files:[file]}))}catch(_){}
     if(pdfReady)URL.revokeObjectURL(pdfReady.url);
-    pdfReady={url:URL.createObjectURL(blob),file,name,canShare};
-    pdfMsg=canShare?"PDF prêt : partage-le directement sur WhatsApp, ou télécharge-le.":"PDF prêt : télécharge-le ou ouvre-le.";
-  }catch(e){pdfMsg="Le PDF n’a pas pu être créé. Vérifie ta connexion, recharge la page et réessaie."}
+    pdfReady={url:URL.createObjectURL(blob),file,name,canShare,kind};
+    const what=kind==="pdf"?"PDF":"Fichier Excel";
+    pdfMsg=canShare?`${what} prêt : partage-le sur WhatsApp, ou télécharge-le.`:`${what} prêt : télécharge-le.`;
+  }catch(e){console.error(e);pdfMsg="Le fichier n’a pas pu être créé. Vérifie ta connexion, recharge la page et réessaie."}
   pdfBusy=false;wirePdf();
 }
 
